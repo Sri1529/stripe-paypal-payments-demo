@@ -1,0 +1,89 @@
+// Prisma schema for the Stripe & PayPal payments demo.
+// Amounts are stored in the currency's minor unit (e.g. cents) for Stripe compatibility.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PaymentProvider {
+  STRIPE
+  PAYPAL
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELED
+  REFUNDED
+}
+
+enum SubscriptionStatus {
+  INCOMPLETE
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+model Payment {
+  id                String          @id @default(cuid())
+  provider          PaymentProvider
+  /// Stripe Checkout Session / PaymentIntent id, or PayPal Order / Capture id
+  providerPaymentId String?
+  status            PaymentStatus   @default(PENDING)
+  /// Amount in minor units (cents)
+  amount            Int
+  currency          String          @db.VarChar(3)
+  description       String?
+  customerEmail     String?
+  /// Client-supplied idempotency key used when creating the provider session/order
+  idempotencyKey    String?         @unique
+  metadata          Json?
+  subscriptionId    String?
+  subscription      Subscription?   @relation(fields: [subscriptionId], references: [id])
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@unique([provider, providerPaymentId])
+  @@index([status])
+  @@map("payments")
+}
+
+model Subscription {
+  id                     String             @id @default(cuid())
+  provider               PaymentProvider
+  providerSubscriptionId String
+  providerCustomerId     String?
+  status                 SubscriptionStatus @default(INCOMPLETE)
+  customerEmail          String?
+  currentPeriodEnd       DateTime?
+  payments               Payment[]
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  @@unique([provider, providerSubscriptionId])
+  @@map("subscriptions")
+}
+
+/// Every webhook event is recorded by its provider event id before it is handled.
+/// The unique constraint on (provider, eventId) makes webhook processing idempotent:
+/// a redelivered event is detected and acknowledged without being applied twice.
+model WebhookEvent {
+  id          String          @id @default(cuid())
+  provider    PaymentProvider
+  eventId     String
+  eventType   String
+  payload     Json
+  processedAt DateTime?
+  error       String?
+  createdAt   DateTime        @default(now())
+
+  @@unique([provider, eventId])
+  @@index([eventType])
+  @@map("webhook_events")
+}
